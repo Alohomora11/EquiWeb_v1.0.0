@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html>
+<head>
+ <meta charset="utf-8" />
+ <title></title>
+ <link href="lib/FontAwesome/CSS/all.min.css" rel="stylesheet" type="text/css">
+ <link href="lib/FontAwesome/CSS/fontawesome.min.css" rel="stylesheet" type="text/css">
+ <link href="static/General/CSS/StyleSheet.css" rel="stylesheet" type="text/css">
+ <link href="lib/bootstrap/dist/css/bootstrap.min.css" rel="stylesheet" type="text/css">
+ <script src="lib/jquery/dist/jquery-3.7.1.min.js" type="text/javascript"></script>
+
+ <style>
+ #alpaca-panel { max-width:980px; margin:18px auto; }
+ #aggregates-panel { max-width:980px; margin:18px auto; }
+ .indicator-card { border:1px solid #ddd; border-radius:6px; padding:10px; margin:8px0; background:#fafafa }
+ .indicator-header { font-weight:600; margin-bottom:8px }
+ .indicator-window { font-family: monospace; }
+ .small-muted { color:#666; font-size:0.9em }
+ </style>
+</head>
+<body>
+ <script src="lib/bootstrap/dist/js/bootstrap.bundle.min.js" type="text/javascript"></script>
+ <script src="./static/EquiBotHome/Constants/Constants.js" type="module"></script>
+
+ <div id="alpaca-panel" class="container">
+ <h3>Alpaca Live Snapshot</h3>
+ <div class="card">
+ <strong>Account</strong>
+ <div id="alpaca-account">Loading...</div>
+ <div style="margin-top:8px">
+ <button id="alpaca-refresh" class="btn btn-sm btn-primary">Refresh</button>
+ </div>
+ </div>
+ <div class="card">
+ <strong>Positions</strong>
+ <div id="alpaca-positions">Loading...</div>
+ </div>
+ <div class="card">
+ <strong>Active Orders</strong>
+ <div id="alpaca-active">Loading...</div>
+ <div class="small-muted">Click Cancel to attempt cancellation of an active order.</div>
+ </div>
+ <div class="card">
+ <strong>Order History</strong>
+ <div id="alpaca-history">Loading...</div>
+ </div>
+ </div>
+
+ <div id="aggregates-panel" class="container">
+ <h3>Aggregates & News (Polygon)</h3>
+ <div class="card">
+ <div class="row">
+ <div class="col-md-4">
+ <label for="agg-ticker">Ticker</label>
+ <input id="agg-ticker" class="form-control" placeholder="e.g. AAPL" />
+ </div>
+ <div class="col-md-8" style="display:flex; align-items:flex-end; gap:8px;">
+ <button id="agg-fetch" class="btn btn-primary">Fetch Aggregates</button>
+ <button id="agg-indicators" class="btn btn-secondary">Fetch Indicators</button>
+ <button id="news-fetch" class="btn btn-info">Fetch News & Sentiment</button>
+ <div id="agg-loading" style="margin-left:auto; display:none">Loading...</div>
+ </div>
+ </div>
+
+ <div id="aggregates-results" style="margin-top:12px"></div>
+ <div id="indicators-results" style="margin-top:12px"></div>
+ <hr />
+ <h5>News & Sentiment</h5>
+ <div id="sentiment-summary"></div>
+ <div id="news-results"></div>
+ </div>
+ </div>
+
+ <script type="module">
+ // Core helpers
+ async function fetchWithDiag(path, opts) {
+ try {
+ const res = await fetch(path, opts);
+ const text = await res.text();
+ let parsed = null;
+ try { parsed = text ? JSON.parse(text) : null; } catch {}
+ return { ok: res.ok, status: res.status, json: parsed, text };
+ } catch (e) { return { ok: false, error: e.toString() }; }
+ }
+
+ function setLoading(on) {
+ const el = document.getElementById('agg-loading');
+ if (el) el.style.display = on ? 'block' : 'none';
+ }
+
+ // Rendering shims
+ function renderAccount(account) {
+ try {
+ const el = document.getElementById('alpaca-account'); if (!el) return;
+ if (!account) { el.textContent = 'No account'; return; }
+ let html = '';
+ html += `<div><strong>Account ID:</strong> ${account.account_number ?? account.id ?? ''}</div>`;
+ html += `<div>Cash: ${account.cash ?? account.cash_balance ?? 'N/A'}</div>`;
+ html += `<div>Buying Power: ${account.buying_power ?? 'N/A'}</div>`;
+ el.innerHTML = html;
+ } catch (e) { console.error('renderAccount', e); }
+ }
+
+ function renderPositions(positions) {
+ try {
+ const el = document.getElementById('alpaca-positions'); if (!el) return;
+ if (!positions || positions.length ===0) { el.textContent = 'No positions'; return; }
+ let html = '<table class="table"><thead><tr><th>Ticker</th><th>Qty</th><th>Avg Price</th><th>Market Value</th></tr></thead><tbody>';
+ positions.forEach(p => { html += `<tr><td>${p.symbol ?? p.ticker ?? ''}</td><td>${p.qty ?? p.quantity ?? ''}</td><td>${p.avg_entry_price ?? p.avg_price ?? ''}</td><td>${p.market_value ?? ''}</td></tr>`; });
+ html += '</tbody></table>';
+ el.innerHTML = html;
+ } catch (e) { console.error('renderPositions', e); }
+ }
+
+ function renderActiveOrders(orders) {
+ try {
+ const el = document.getElementById('alpaca-active'); if (!el) return;
+ if (!orders || orders.length ===0) { el.textContent = 'No active orders'; return; }
+ let html = '<table class="table"><thead><tr><th>ID</th><th>Symbol</th><th>Qty</th><th>Side</th><th>Status</th></tr></thead><tbody>';
+ orders.forEach(o => { html += `<tr><td>${o.id ?? ''}</td><td>${o.symbol ?? o.ticker ?? ''}</td><td>${o.qty ?? o.quantity ?? ''}</td><td>${o.side ?? ''}</td><td>${o.status ?? ''}</td></tr>`; });
+ html += '</tbody></table>';
+ el.innerHTML = html;
+ } catch (e) { console.error('renderActiveOrders', e); }
+ }
+
+ function renderOrderHistory(history) {
+ try {
+ const el = document.getElementById('alpaca-history'); if (!el) return;
+ if (!history || history.length ===0) { el.textContent = 'No order history'; return; }
+ let html = '<table class="table"><thead><tr><th>ID</th><th>Symbol</th><th>Qty</th><th>Filled At</th></tr></thead><tbody>';
+ history.forEach(h => { html += `<tr><td>${h.id ?? ''}</td><td>${h.symbol ?? h.ticker ?? ''}</td><td>${h.filled_qty ?? h.qty ?? ''}</td><td>${h.filled_at ?? h.created_at ?? ''}</td></tr>`; });
+ html += '</tbody></table>';
+ el.innerHTML = html;
+ } catch (e) { console.error('renderOrderHistory', e); }
+ }
+
+ // Service status
+ async function renderServiceStatus() {
+ try {
+ const statusResp = await fetch('/api/status');
+ const statusJson = statusResp.ok ? await statusResp.json() : null;
+ const polyResp = await fetch('/api/polygon/config');
+ const polyJson = polyResp.ok ? await polyResp.json() : null;
+
+ let container = document.getElementById('service-status');
+ if (!container) { container = document.createElement('div'); container.id = 'service-status'; container.style.margin = '8px0'; const parent = document.getElementById('aggregates-panel'); parent.insertBefore(container, parent.firstChild); }
+ let html = '<div class="card"><strong>Service Status</strong><div style="padding-top:8px">';
+ html += `<div>Polygon key: ${polyJson?.hasKey ? '<span style="color:green">present</span>' : '<span style="color:red">missing</span>'}</div>`;
+ html += `<div>Alpaca key: ${statusJson?.alpaca?.hasKey ? '<span style="color:green">present</span>' : '<span style="color:red">missing</span>'}</div>`;
+ html += `<div>Alpaca secret: ${statusJson?.alpaca?.hasSecret ? '<span style="color:green">present</span>' : '<span style="color:red">missing</span>'}</div>`;
+ html += '</div></div>';
+ container.innerHTML = html;
+ } catch (e) { console.error('renderServiceStatus', e); }
+ }
+
+ // Refresh Alpaca
+ async function refreshAlpaca() {
+ const acctEl = document.getElementById('alpaca-account');
+ const posEl = document.getElementById('alpaca-positions');
+ const actEl = document.getElementById('alpaca-active');
+ const histEl = document.getElementById('alpaca-history');
+ if (acctEl) acctEl.textContent = 'Loading...';
+ if (posEl) posEl.textContent = 'Loading...';
+ if (actEl) actEl.textContent = 'Loading...';
+ if (histEl) histEl.textContent = 'Loading...';
+ try {
+ const [accResp, posResp, activeResp, histResp] = await Promise.all([
+ fetchWithDiag('/api/alpaca/account'),
+ fetchWithDiag('/api/alpaca/positions'),
+ fetchWithDiag('/api/alpaca/active'),
+ fetchWithDiag('/api/alpaca/history')
+ ]);
+ if (accResp.ok && accResp.json) { try { renderAccount(accResp.json); } catch(_) { acctEl.innerHTML = `<pre style="white-space:pre-wrap">${JSON.stringify(accResp.json, null,2)}</pre>`; } }
+ else acctEl.textContent = accResp.text || accResp.error || 'Account data unavailable';
+ if (posResp.ok && posResp.json) { try { renderPositions(Array.isArray(posResp.json) ? posResp.json : (posResp.json.results || posResp.json)); } catch(_) { posEl.innerHTML = `<pre style="white-space:pre-wrap">${JSON.stringify(posResp.json, null,2)}</pre>`; } }
+ else posEl.textContent = posResp.text || posResp.error || 'No positions';
+ if (activeResp.ok && activeResp.json) { try { renderActiveOrders(Array.isArray(activeResp.json) ? activeResp.json : (activeResp.json.results || activeResp.json)); } catch(_) { actEl.innerHTML = `<pre style="white-space:pre-wrap">${JSON.stringify(activeResp.json, null,2)}</pre>`; } }
+ else actEl.textContent = activeResp.text || activeResp.error || 'No active orders';
+ if (histResp.ok && histResp.json) { try { renderOrderHistory(Array.isArray(histResp.json) ? histResp.json : (histResp.json.results || histResp.json)); } catch(_) { histEl.innerHTML = `<pre style="white-space:pre-wrap">${JSON.stringify(histResp.json, null,2)}</pre>`; } }
+ else histEl.textContent = histResp.text || histResp.error || 'No orders';
+ } catch (e) { console.error('refreshAlpaca error', e); if (acctEl) acctEl.textContent = 'Error'; if (posEl) posEl.textContent = 'Error'; if (actEl) actEl.textContent = 'Error'; if (histEl) histEl.textContent = 'Error'; }
+ }
+
+ // Aggregates: polygon-derived windows then legacy
+ async function fetchAggregatesForTicker(ticker) {
+ setLoading(true);
+ try {
+ const rawResp = await fetchWithDiag(EBVA.getAggs(ticker));
+ if (!rawResp.ok) { showDiag('aggregates-results', `Raw aggregates failed: ${rawResp.status}`); return; }
+ const raw = rawResp.json ?? null;
+ if (!raw || !raw.results) { showDiag('aggregates-results', 'No aggregates returned'); return; }
+
+ const bars = Array.isArray(raw.results) ? raw.results : [];
+ const barsChron = bars.slice().reverse();
+ const closes = barsChron.map(b => Number(b.c ?? b.close)).filter(x => !isNaN(x));
+
+ function computeEMA(values, period) {
+ if (!Array.isArray(values) || values.length ===0) return null;
+ const k =2 / (period +1);
+ if (values.length < period) return values.reduce((s,v)=>s+v,0)/values.length;
+ let prev = values.slice(0, period).reduce((s,v)=>s+v,0)/period;
+ for (let i=period;i<values.length;i++) { const p = values[i]; prev = (p - prev) * k + prev; }
+ return prev;
+ }
+
+ const cfg = { ema: { windows: [10,20,50] } };
+ const windows = cfg.ema.windows;
+ const windowValues = windows.map(w => { const v = computeEMA(closes, w); return { window: w, value: v===null ? 'N/A' : Number(v).toFixed(2) }; });
+
+ let polyHtml = `<h5>Polygon Aggregated Windows</h5>`;
+ polyHtml += `<div><strong>Ticker:</strong> ${ticker}</div>`;
+ polyHtml += `<div><strong>Latest Close:</strong> ${closes.length?closes[closes.length-1]:'N/A'}</div>`;
+ polyHtml += `<table class="table"><thead><tr><th>Window</th><th>EMA</th></tr></thead><tbody>`;
+ windowValues.forEach(wv=>{ polyHtml += `<tr><td>${wv.window}</td><td><strong>${wv.value}</strong></td></tr>`; });
+ polyHtml += `</tbody></table>`;
+
+ const putResp = await fetchWithDiag('/home/calc/aggregates', { method:'PUT', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify([ { ticker: raw.ticker || ticker, results: raw.results } ]) });
+ let legacyHtml = '';
+ if (!putResp.ok) { legacyHtml = `<h5>Legacy Calculations</h5><div style="color:crimson">Server aggregation failed: ${putResp.status} ${putResp.text}</div>`; }
+ else { const serverJson = putResp.json ?? null; let r = {}; if (Array.isArray(serverJson)) r = serverJson[0] || {}; else if (serverJson && serverJson.results) r = serverJson.results[0] || {}; legacyHtml = `<h5>Legacy Calculations</h5>`; legacyHtml += `<div><strong>Ticker:</strong> ${r.ticker || ticker}</div>`; legacyHtml += `<div><strong>Bullish:</strong> ${r.bullish ?? 'N/A'}</div>`; legacyHtml += `<div><strong>CrossBullish:</strong> ${r.crossBullish ?? 'N/A'}</div>`; legacyHtml += `<div><strong>Bearish:</strong> ${r.bearish ?? 'N/A'}</div>`; legacyHtml += `<div><strong>CrossBearish:</strong> ${r.crossBearish ?? 'N/A'}</div>`; }
+
+ document.getElementById('aggregates-results').innerHTML = `<div class="card">${polyHtml}</div><div style="margin-top:12px" class="card">${legacyHtml}</div>`;
+ } catch (e) { console.error('fetchAggregatesForTicker', e); showDiag('aggregates-results', 'Error: ' + e.toString()); } finally { setLoading(false); }
+ }
+
+ // Indicators - local math (simple, daily-based)
+ async function fetchIndicators(ticker) {
+ setLoading(true);
+ const outEl = document.getElementById('indicators-results');
+ outEl.innerHTML = 'Loading...';
+ try {
+ const rawResp = await fetchWithDiag(EBVA.getAggs(ticker));
+ if (!rawResp.ok) { outEl.innerText = 'Failed to load raw aggregates: ' + rawResp.status; return; }
+ const raw = rawResp.json ?? null;
+ if (!raw || !Array.isArray(raw.results) || raw.results.length===0) { outEl.innerText = 'No aggregate bars available'; return; }
+ const barsChron = (Array.isArray(raw.results) ? raw.results.slice().reverse() : []);
+ const closes = barsChron.map(b=>Number(b.c??b.close)).filter(x=>!isNaN(x));
+
+ function sma(values, period) { if (!values || values.length===0) return null; const slice = values.slice(Math.max(0, values.length-period)); return slice.reduce((s,v)=>s+v,0)/slice.length; }
+ function ema(values, period) { if (!values || values.length===0) return null; const k =2/(period+1); if (values.length<period) return sma(values, values.length); let v = sma(values.slice(0,period), period); for (let i=period;i<values.length;i++){ v = (values[i]-v)*k+v; } return v; }
+
+ let html = '';
+ // EMA
+ html += '<div class="indicator-card"><div class="indicator-header">EMA</div>';
+ [10,20,50].forEach(w=>{ const v = ema(closes,w); html += `<div class="indicator-window">Window ${w}: <strong>${v!==null?Number(v).toFixed(4):'N/A'}</strong></div>` });
+ html += '</div>';
+ // SMA
+ html += '<div class="indicator-card"><div class="indicator-header">SMA</div>';
+ [10,20,50].forEach(w=>{ const v = sma(closes,w); html += `<div class="indicator-window">Window ${w}: <strong>${v!==null?Number(v).toFixed(4):'N/A'}</strong></div>` });
+ html += '</div>';
+
+ outEl.innerHTML = html;
+ } catch (e) { console.error('fetchIndicators', e); outEl.innerText = 'Error fetching indicators: ' + e.toString(); } finally { setLoading(false); }
+ }
+
+ async function fetchNewsAndRender(ticker) {
+ setLoading(true);
+ const el = document.getElementById('news-results'); const sumEl = document.getElementById('sentiment-summary'); el.innerHTML = 'Loading...'; sumEl.innerHTML = '';
+ try {
+ const rawResp = await fetchWithDiag(EBVA.getNews(ticker)); if (!rawResp.ok) { el.innerText = `News request failed: ${rawResp.status}`; return; }
+ const raw = rawResp.json ?? null; if (!raw || !Array.isArray(raw.results) || raw.results.length===0) { el.innerText = 'No news returned'; return; }
+ let pos=0,neg=0,neutral=0; let html = '';
+ raw.results.forEach(a=>{ const title = a.title||a.summary||a.description||'Untitled'; const src = (a.source&&a.source.name)?a.source.name:(a.source?.id??'unknown'); html += `<div class="article-item"><strong>${title}</strong><div style="font-size:0.9em;color:#666">${src}</div><div style="margin-top:4px">${a.summary||a.description||''}</div></div>`; const p = a.sentiment?.polarity ?? a.polarity ?? null; if (p===null||p===undefined) neutral++; else if (p>0) pos++; else if (p<0) neg++; else neutral++; });
+ el.innerHTML = html; sumEl.innerHTML = `<strong>Sentiment:</strong> Positive: ${pos}, Negative: ${neg}, Neutral: ${neutral}`;
+ } catch(e){ console.error('fetchNewsAndRender', e); el.innerText = 'Error fetching news: '+e.toString(); } finally { setLoading(false); }
+ }
+
+ // Hook UI
+ document.getElementById('alpaca-refresh')?.addEventListener('click', () => { if (confirm('Refresh will reload Alpaca account/positions/orders. Proceed?')) refreshAlpaca(); });
+ window.fetchAggregatesHandler = () => { const ticker = (document.getElementById('agg-ticker').value || '').trim().toUpperCase() || 'NVDA'; fetchAggregatesForTicker(ticker); };
+ document.getElementById('agg-fetch')?.addEventListener('click', window.fetchAggregatesHandler);
+ document.getElementById('agg-indicators')?.addEventListener('click', () => { const ticker = (document.getElementById('agg-ticker').value || '').trim().toUpperCase() || 'NVDA'; fetchIndicators(ticker); });
+ document.getElementById('news-fetch')?.addEventListener('click', () => { const ticker = (document.getElementById('agg-ticker').value || '').trim().toUpperCase() || 'NVDA'; fetchNewsAndRender(ticker); });
+
+ // Initial actions
+ renderServiceStatus(); setTimeout(()=>{ window.fetchAggregatesHandler(); },500); setInterval(renderServiceStatus,30000); setTimeout(()=>{ refreshAlpaca(); },200);
+ </script>
+
+</body>
+</html>

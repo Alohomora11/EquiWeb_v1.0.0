@@ -1,0 +1,14 @@
+.vs/
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+node_modules/
+.vscode/
+*.log
+*.vsix
+.DS_Store
+.idea/
+*.db
